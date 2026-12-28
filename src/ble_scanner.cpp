@@ -7,83 +7,21 @@
 #include <unknwn.h>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 
 namespace beacon {
 
-namespace {
+// External-linkage WinRT COM ABI interfaces MUST NOT live in an anonymous namespace,
+// otherwise GCC -O2 devirtualization assumes no concrete subclass exists and replaces
+// virtual calls with __cxa_pure_virtual!
+namespace winrt_abi {
 
 using HSTRING = void*;
 struct EventRegistrationToken { int64_t value; };
 struct TimeSpan { int64_t duration; };
 struct DateTime { int64_t universal_time; };
 
-using PFN_RoInitialize = HRESULT(WINAPI*)(int initType);
-using PFN_RoUninitialize = void(WINAPI*)();
-using PFN_RoActivateInstance = HRESULT(WINAPI*)(HSTRING activatableClassId, IUnknown** instance);
-using PFN_WindowsCreateString = HRESULT(WINAPI*)(LPCWSTR sourceString, UINT32 length, HSTRING* string);
-using PFN_WindowsDeleteString = HRESULT(WINAPI*)(HSTRING string);
-using PFN_WindowsGetStringRawBuffer = PCWSTR(WINAPI*)(HSTRING string, UINT32* length);
-
-template <typename Fn>
-inline Fn LoadProc(HMODULE mod, const char* name) {
-    FARPROC p = GetProcAddress(mod, name);
-    Fn fn = nullptr;
-    std::memcpy(&fn, &p, sizeof(fn));
-    return fn;
-}
-
-struct CombaseApi {
-    HMODULE mod = nullptr;
-    PFN_RoInitialize RoInitialize = nullptr;
-    PFN_RoUninitialize RoUninitialize = nullptr;
-    PFN_RoActivateInstance RoActivateInstance = nullptr;
-    PFN_WindowsCreateString WindowsCreateString = nullptr;
-    PFN_WindowsDeleteString WindowsDeleteString = nullptr;
-    PFN_WindowsGetStringRawBuffer WindowsGetStringRawBuffer = nullptr;
-
-    bool Load() {
-        mod = LoadLibraryW(L"combase.dll");
-        if (!mod) return false;
-        RoInitialize = LoadProc<PFN_RoInitialize>(mod, "RoInitialize");
-        RoUninitialize = LoadProc<PFN_RoUninitialize>(mod, "RoUninitialize");
-        RoActivateInstance = LoadProc<PFN_RoActivateInstance>(mod, "RoActivateInstance");
-        WindowsCreateString = LoadProc<PFN_WindowsCreateString>(mod, "WindowsCreateString");
-        WindowsDeleteString = LoadProc<PFN_WindowsDeleteString>(mod, "WindowsDeleteString");
-        WindowsGetStringRawBuffer = LoadProc<PFN_WindowsGetStringRawBuffer>(mod, "WindowsGetStringRawBuffer");
-        return RoInitialize && RoUninitialize && RoActivateInstance &&
-               WindowsCreateString && WindowsDeleteString && WindowsGetStringRawBuffer;
-    }
-
-    ~CombaseApi() {
-        if (mod) FreeLibrary(mod);
-    }
-};
-
-inline GUID ToWinGuid(const RawGuid& g) {
-    GUID out{};
-    out.Data1 = g.data1;
-    out.Data2 = g.data2;
-    out.Data3 = g.data3;
-    std::memcpy(out.Data4, g.data4, 8);
-    return out;
-}
-
-inline int64_t NowEpochMs() {
-    using namespace std::chrono;
-    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
-}
-
-static std::string WideToUtf8(const wchar_t* ws, UINT32 len) {
-    if (!ws || len == 0) return {};
-    int needed = WideCharToMultiByte(CP_UTF8, 0, ws, static_cast<int>(len), nullptr, 0, nullptr, nullptr);
-    if (needed <= 0) return {};
-    std::string out(static_cast<size_t>(needed), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, ws, static_cast<int>(len), out.data(), needed, nullptr, nullptr);
-    return out;
-}
-
-// Minimal ABI-exact WinRT COM interfaces (all inherit IInspectable except delegates which inherit IUnknown)
 struct IInspectableAbi : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE GetIids(ULONG* iidCount, IID** iids) = 0;
     virtual HRESULT STDMETHODCALLTYPE GetRuntimeClassName(HSTRING* className) = 0;
@@ -164,10 +102,85 @@ struct IBluetoothLEAdvertisementWatcherAbi : public IInspectableAbi {
     virtual HRESULT STDMETHODCALLTYPE remove_Stopped(EventRegistrationToken token) = 0;
 };
 
+} // namespace winrt_abi
+
+namespace {
+
+using namespace winrt_abi;
+
+using PFN_RoInitialize = HRESULT(WINAPI*)(int initType);
+using PFN_RoUninitialize = void(WINAPI*)();
+using PFN_RoActivateInstance = HRESULT(WINAPI*)(HSTRING activatableClassId, IUnknown** instance);
+using PFN_WindowsCreateString = HRESULT(WINAPI*)(LPCWSTR sourceString, UINT32 length, HSTRING* string);
+using PFN_WindowsDeleteString = HRESULT(WINAPI*)(HSTRING string);
+using PFN_WindowsGetStringRawBuffer = PCWSTR(WINAPI*)(HSTRING string, UINT32* length);
+
+template <typename Fn>
+inline Fn LoadProc(HMODULE mod, const char* name) {
+    FARPROC p = GetProcAddress(mod, name);
+    Fn fn = nullptr;
+    std::memcpy(&fn, &p, sizeof(fn));
+    return fn;
+}
+
+struct CombaseApi {
+    HMODULE mod = nullptr;
+    PFN_RoInitialize RoInitialize = nullptr;
+    PFN_RoUninitialize RoUninitialize = nullptr;
+    PFN_RoActivateInstance RoActivateInstance = nullptr;
+    PFN_WindowsCreateString WindowsCreateString = nullptr;
+    PFN_WindowsDeleteString WindowsDeleteString = nullptr;
+    PFN_WindowsGetStringRawBuffer WindowsGetStringRawBuffer = nullptr;
+
+    bool Load() {
+        mod = LoadLibraryW(L"combase.dll");
+        if (!mod) return false;
+        RoInitialize = LoadProc<PFN_RoInitialize>(mod, "RoInitialize");
+        RoUninitialize = LoadProc<PFN_RoUninitialize>(mod, "RoUninitialize");
+        RoActivateInstance = LoadProc<PFN_RoActivateInstance>(mod, "RoActivateInstance");
+        WindowsCreateString = LoadProc<PFN_WindowsCreateString>(mod, "WindowsCreateString");
+        WindowsDeleteString = LoadProc<PFN_WindowsDeleteString>(mod, "WindowsDeleteString");
+        WindowsGetStringRawBuffer = LoadProc<PFN_WindowsGetStringRawBuffer>(mod, "WindowsGetStringRawBuffer");
+        return RoInitialize && RoUninitialize && RoActivateInstance &&
+               WindowsCreateString && WindowsDeleteString && WindowsGetStringRawBuffer;
+    }
+
+    ~CombaseApi() {
+        if (mod) FreeLibrary(mod);
+    }
+};
+
+inline GUID ToWinGuid(const RawGuid& g) {
+    GUID out{};
+    out.Data1 = g.data1;
+    out.Data2 = g.data2;
+    out.Data3 = g.data3;
+    std::memcpy(out.Data4, g.data4, 8);
+    return out;
+}
+
+inline int64_t NowEpochMs() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+static std::string WideToUtf8(const wchar_t* ws, UINT32 len) {
+    if (!ws || len == 0) return {};
+    int needed = WideCharToMultiByte(CP_UTF8, 0, ws, static_cast<int>(len), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return {};
+    std::string out(static_cast<size_t>(needed), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, ws, static_cast<int>(len), out.data(), needed, nullptr, nullptr);
+    return out;
+}
+
 class ReceivedHandlerImpl final : public IReceivedEventHandlerAbi {
 public:
-    ReceivedHandlerImpl(DeviceStore* store, CombaseApi* api)
-        : store_(store), api_(api) {}
+    ReceivedHandlerImpl(DeviceStore* store,
+                        PFN_WindowsGetStringRawBuffer fn_get_buf,
+                        PFN_WindowsDeleteString fn_del_str)
+        : store_(store), fn_get_buf_(fn_get_buf), fn_del_str_(fn_del_str) {}
+
+    void Detach() { active_.store(false); }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
@@ -193,7 +206,7 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE Invoke(IUnknown* /*sender*/, IBluetoothLEAdvertisementReceivedEventArgsAbi* args) override {
-        if (!args || !store_) return S_OK;
+        if (!active_.load() || !args || !store_) return S_OK;
 
         UINT64 addr = 0;
         INT16 rssi = -127;
@@ -211,11 +224,11 @@ public:
             HSTRING h_name = nullptr;
             if (SUCCEEDED(adv->get_LocalName(&h_name)) && h_name) {
                 UINT32 len = 0;
-                PCWSTR raw = api_->WindowsGetStringRawBuffer(h_name, &len);
+                PCWSTR raw = fn_get_buf_ ? fn_get_buf_(h_name, &len) : nullptr;
                 if (raw && len > 0) {
                     local_name = WideToUtf8(raw, len);
                 }
-                api_->WindowsDeleteString(h_name);
+                if (fn_del_str_) fn_del_str_(h_name);
             }
 
             IVectorManufacturerDataAbi* mfg_vec = nullptr;
@@ -235,20 +248,29 @@ public:
             adv->Release();
         }
 
+        if (!logged_first_.exchange(true)) {
+            LogInfo("BLE: received first advertisement from " + FormatMacAddress(addr));
+        }
+
         store_->UpsertBle(addr, local_name, rssi, has_company_id, company_id, NowEpochMs());
         return S_OK;
     }
 
 private:
     std::atomic<ULONG> ref_count_{1};
+    std::atomic<bool> active_{true};
+    std::atomic<bool> logged_first_{false};
     DeviceStore* store_;
-    CombaseApi* api_;
+    PFN_WindowsGetStringRawBuffer fn_get_buf_;
+    PFN_WindowsDeleteString fn_del_str_;
 };
 
 class StoppedHandlerImpl final : public IStoppedEventHandlerAbi {
 public:
     using Callback = void(*)(void* ctx, int bt_error);
     StoppedHandlerImpl(void* ctx, Callback cb) : ctx_(ctx), cb_(cb) {}
+
+    void Detach() { active_.store(false); }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
@@ -271,6 +293,7 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE Invoke(IUnknown* /*sender*/, IBluetoothLEAdvertisementWatcherStoppedEventArgsAbi* args) override {
+        if (!active_.load()) return S_OK;
         int err = 0;
         if (args) {
             args->get_Error(&err);
@@ -281,6 +304,7 @@ public:
 
 private:
     std::atomic<ULONG> ref_count_{1};
+    std::atomic<bool> active_{true};
     void* ctx_;
     Callback cb_;
 };
@@ -394,6 +418,7 @@ void BleScanner::WorkerMain() {
 
     if (FAILED(hr) || !watcher) {
         SetStatus("Failed to query BLE watcher interface");
+        LogError("BLE: QueryInterface(IBluetoothLEAdvertisementWatcher) failed");
         if (ro_inited) api.RoUninitialize();
         running_.store(false);
         return;
@@ -402,7 +427,7 @@ void BleScanner::WorkerMain() {
     // Active scanning mode (1) requests Scan Response packets containing LocalName.
     watcher->put_ScanningMode(1);
 
-    auto* recv_handler = new ReceivedHandlerImpl(store_, &api);
+    auto* recv_handler = new ReceivedHandlerImpl(store_, api.WindowsGetStringRawBuffer, api.WindowsDeleteString);
     auto* stop_handler = new StoppedHandlerImpl(this, [](void* ctx, int err) {
         auto* self = static_cast<BleScanner*>(ctx);
         if (err != 0) {
@@ -423,13 +448,15 @@ void BleScanner::WorkerMain() {
     } else {
         SetStatus("BLE active");
         LogInfo("BLE: active advertisement watcher started");
-        // Wait until Stop() is requested
         if (stop_event_) {
             WaitForSingleObject(static_cast<HANDLE>(stop_event_), INFINITE);
         }
         watcher->Stop();
+        LogInfo("BLE: advertisement watcher stopped");
     }
 
+    recv_handler->Detach();
+    stop_handler->Detach();
     if (has_recv) watcher->remove_Received(recv_token);
     if (has_stop) watcher->remove_Stopped(stop_token);
     recv_handler->Release();

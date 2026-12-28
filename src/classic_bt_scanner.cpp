@@ -118,6 +118,8 @@ void ClassicBtScanner::WorkerMain() {
         return;
     }
 
+    bool logged_first_pass = false;
+
     auto scan_once = [&](bool issue_inquiry) {
         BLUETOOTH_FIND_RADIO_PARAMS rparams{};
         rparams.dwSize = sizeof(rparams);
@@ -151,19 +153,28 @@ void ClassicBtScanner::WorkerMain() {
             return;
         }
 
+        size_t found = 0;
         do {
             if (stop_requested_.load()) break;
+            info.szName[BLUETOOTH_MAX_NAME_SIZE - 1] = L'\0';
             uint64_t addr = static_cast<uint64_t>(info.Address.ullLong);
             std::string name = WideToUtf8(info.szName);
             bool paired = (info.fAuthenticated != FALSE) || (info.fRemembered != FALSE);
             bool connected = (info.fConnected != FALSE);
             if (store_) {
                 store_->UpsertClassic(addr, name, paired, connected, NowEpochMs());
+                ++found;
             }
+            std::memset(&info, 0, sizeof(info));
             info.dwSize = sizeof(info);
         } while (api.FindNextDevice(h_find, &info));
 
         api.FindDeviceClose(h_find);
+
+        if (!logged_first_pass) {
+            logged_first_pass = true;
+            LogInfo("Classic BT: initial pass completed (" + std::to_string(found) + " devices)");
+        }
     };
 
     // Immediate cached pass so paired/connected devices show up right away
