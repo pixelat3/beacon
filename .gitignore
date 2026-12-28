@@ -1,0 +1,7 @@
+build/
+build-win64/
+build-tests/
+*.exe
+*.obj
+*.res
+*.zip
